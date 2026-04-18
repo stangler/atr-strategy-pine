@@ -1,0 +1,163 @@
+//@version=6
+strategy("ATRフィルター + 逆張りストラテジー",
+     overlay            = false,
+     initial_capital    = 500000,
+     currency           = currency.JPY,
+     commission_type    = strategy.commission.percent,
+     commission_value   = 0,
+     default_qty_type   = strategy.fixed,
+     default_qty_value  = 1,
+     max_bars_back      = 500)
+
+// ==================== 入力設定 ====================
+atr_group  = "ATR設定"
+bias_group = "方向性判断"
+ob_group   = "逆張り（買われ過ぎ/売られ過ぎ）"
+
+atr_period = input.int(14,    "ATR期間",           minval=1,  group=atr_group)
+sl_mult    = input.float(1.5, "SL 倍率 (損切り)",  step=0.1,  group=atr_group)
+tp_mult    = input.float(3.0, "TP 倍率 (利確)",    step=0.1,  group=atr_group)
+
+rsi_length     = input.int(14, "RSI期間",           minval=1, group=bias_group)
+stoch_k_length = input.int(14, "Stochastic %K期間", minval=1, group=bias_group)
+stoch_d_length = input.int(3,  "Stochastic %D期間", minval=1, group=bias_group)
+
+rsi_ob_level   = input.int(80, "RSI 買われ過ぎレベル",   minval=50, maxval=95, group=ob_group)
+rsi_os_level   = input.int(20, "RSI 売られ過ぎレベル",   minval=5,  maxval=50, group=ob_group)
+stoch_ob_level = input.int(80, "Stoch 買われ過ぎレベル", minval=50, maxval=95, group=ob_group)
+stoch_os_level = input.int(20, "Stoch 売られ過ぎレベル", minval=5,  maxval=50, group=ob_group)
+macd_fast      = input.int(5,  "MACD 短期EMA",          minval=1,             group=ob_group)
+macd_slow      = input.int(10, "MACD 長期EMA",          minval=1,             group=ob_group)
+macd_signal    = input.int(3,  "MACD シグナル期間",      minval=1,             group=ob_group)
+
+// ==================== 時間足別閾値 ====================
+getTimeframeThresholds() =>
+    ok = timeframe.multiplier == 1 ? 0.8 : timeframe.multiplier == 3 ? 1.2 : 1.5
+    ng = timeframe.multiplier == 1 ? 1.5 : timeframe.multiplier == 3 ? 2.0 : 2.5
+    [ok, ng]
+
+[thresh_ok, thresh_ng] = getTimeframeThresholds()
+
+// ==================== 計算関数 ====================
+calculateATR() =>
+    atr_val = ta.atr(atr_period)
+    atr_pct = (atr_val / close) * 100
+    [atr_val, atr_pct]
+
+determineBias(rsi, k, d) =>
+    long_good  = rsi > 50 and k > d
+    short_good = rsi < 50 and k < d
+    bias_text  = long_good ? "🟢 ロング優勢" : short_good ? "🔴 ショート優勢" : "⚪ ニュートラル"
+    bias_color = long_good ? color.lime : short_good ? color.red : color.gray
+    [bias_text, bias_color]
+
+getIndicatorState(val, ob_level, os_level) =>
+    if val >= ob_level
+        ["🔴 " + str.tostring(val, "#.#"), color.red]
+    else if val <= os_level
+        ["🟢 " + str.tostring(val, "#.#"), color.lime]
+    else
+        ["⚪ " + str.tostring(val, "#.#"), color.gray]
+
+getMacdHistState(hist) =>
+    if hist < 0
+        ["🔴 " + str.tostring(hist, "#.####"), color.red]
+    else if hist > 0
+        ["🟢 " + str.tostring(hist, "#.####"), color.lime]
+    else
+        ["⚪ " + str.tostring(hist, "#.####"), color.gray]
+
+determineReversalSignal(rsi, stoch_k, macd_hist) =>
+    overbought = rsi >= rsi_ob_level and stoch_k >= stoch_ob_level and macd_hist < 0
+    oversold   = rsi <= rsi_os_level and stoch_k <= stoch_os_level and macd_hist > 0
+    if overbought
+        ["🔴 買われ過ぎ (逆張りロング注意)", color.red]
+    else if oversold
+        ["🟢 売られ過ぎ (逆張りショート注意)", color.lime]
+    else
+        ["⚪ 通常レンジ", color.gray]
+
+getEntrySignals(atr_pct, thresh_ok, thresh_ng) =>
+    judge = atr_pct < thresh_ok ? "✅ エントリー" : atr_pct < thresh_ng ? "⚠️ ロット半減" : "❌ 見送り"
+    col   = atr_pct < thresh_ok ? color.blue : atr_pct < thresh_ng ? color.yellow : color.red
+    [judge, col]
+
+// ==================== メイン計算 ====================
+[atr_val, atr_pct] = calculateATR()
+
+rsi_val = ta.rsi(close, rsi_length)
+stoch_k = ta.stoch(close, high, low, stoch_k_length)
+stoch_d = ta.sma(stoch_k, stoch_d_length)
+
+[macd_line, signal_line, macd_hist] = ta.macd(close, macd_fast, macd_slow, macd_signal)
+
+[bias_judge, bias_col]        = determineBias(rsi_val, stoch_k, stoch_d)
+[reversal_text, reversal_col] = determineReversalSignal(rsi_val, stoch_k, macd_hist)
+[judge, col]                  = getEntrySignals(atr_pct, thresh_ok, thresh_ng)
+
+// ==================== TP/SL計算 ====================
+entry_price = close
+l_tp = math.round(entry_price + (atr_val * tp_mult), 1)
+l_sl = math.round(entry_price - (atr_val * sl_mult), 1)
+s_tp = math.round(entry_price - (atr_val * tp_mult), 1)
+s_sl = math.round(entry_price + (atr_val * sl_mult), 1)
+
+// ==================== エントリー条件 ====================
+atr_is_ng = atr_pct >= thresh_ng
+
+long_entry  = rsi_val <= rsi_os_level and stoch_k <= stoch_os_level and macd_hist > 0 and not atr_is_ng
+short_entry = rsi_val >= rsi_ob_level and stoch_k >= stoch_ob_level and macd_hist < 0 and not atr_is_ng
+
+// ==================== ストラテジー注文 ====================
+if long_entry and strategy.position_size == 0
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Long Exit", "Long", limit=l_tp, stop=l_sl)
+
+if short_entry and strategy.position_size == 0
+    strategy.entry("Short", strategy.short)
+    strategy.exit("Short Exit", "Short", limit=s_tp, stop=s_sl)
+
+// ==================== プロット ====================
+plot(atr_pct, "ATR%", color=col, linewidth=2)
+plot(thresh_ok, "エントリー閾値", color=color.blue, linewidth=1)
+plot(thresh_ng, "見送り閾値",     color=color.red,  linewidth=1)
+
+// ==================== テーブル（8行） ====================
+// row0: ヘッダー
+// row1: ATR判定
+// row2: 現在値
+// row3: ▲ロング TP/SL
+// row4: ▼ショート TP/SL
+// row5: 方向性判定（参考）
+// row6: 逆張りシグナル
+// row7: RSI/Stoch/MACD個別点灯状態
+info_table = table.new(position.top_right, 2, 8,
+     bgcolor      = color.new(color.black, 20),
+     border_width = 1,
+     border_color = color.new(color.gray, 50))
+
+updateInfoTable() =>
+    if barstate.islast
+        table.cell(info_table, 0, 0, "項目",               text_color=color.white, bgcolor=color.new(color.gray, 70), text_size=size.small)
+        table.cell(info_table, 1, 0, "値",                 text_color=color.white, bgcolor=color.new(color.gray, 70), text_size=size.small)
+        table.cell(info_table, 0, 1, "ATR判定",            text_color=color.white, bgcolor=color.new(color.gray, 70))
+        table.cell(info_table, 1, 1, judge,                text_color=col)
+        table.cell(info_table, 0, 2, "現在値",             text_color=color.white, bgcolor=color.new(color.gray, 70))
+        table.cell(info_table, 1, 2, str.tostring(entry_price, "#.####"), text_color=color.white)
+        table.cell(info_table, 0, 3, "▲ロング TP / SL",   text_color=color.white, bgcolor=color.new(color.gray, 70))
+        table.cell(info_table, 1, 3, str.tostring(l_tp, "#.#") + " / " + str.tostring(l_sl, "#.#"), text_color=color.white)
+        table.cell(info_table, 0, 4, "▼ショート TP / SL", text_color=color.white, bgcolor=color.new(color.gray, 70))
+        table.cell(info_table, 1, 4, str.tostring(s_tp, "#.#") + " / " + str.tostring(s_sl, "#.#"), text_color=color.white)
+        table.cell(info_table, 0, 5, "方向性判定(参考)",   text_color=color.white, bgcolor=color.new(color.gray, 70))
+        table.cell(info_table, 1, 5, bias_judge,           text_color=bias_col)
+        table.cell(info_table, 0, 6, "逆張りシグナル",     text_color=color.white, bgcolor=color.new(color.gray, 70))
+        table.cell(info_table, 1, 6, reversal_text,        text_color=reversal_col)
+
+        [rsi_text,   rsi_col]   = getIndicatorState(rsi_val, rsi_ob_level, rsi_os_level)
+        [stoch_text, stoch_col] = getIndicatorState(stoch_k,  stoch_ob_level, stoch_os_level)
+        [macd_text,  macd_col]  = getMacdHistState(macd_hist)
+
+        table.cell(info_table, 0, 7, "RSI/Stoch/MACD",    text_color=color.white, bgcolor=color.new(color.gray, 80))
+        table.cell(info_table, 1, 7, rsi_text + "  " + stoch_text + "  " + macd_text, text_color=color.white)
+
+updateInfoTable()
