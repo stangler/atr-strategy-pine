@@ -10,9 +10,13 @@ strategy("ATRフィルター + 逆張りストラテジー",
      max_bars_back      = 500)
 
 // ==================== 入力設定 ====================
-atr_group  = "ATR設定"
-bias_group = "方向性判断"
-ob_group   = "逆張り（買われ過ぎ/売られ過ぎ）"
+bt_group       = "バックテスト期間"
+atr_group      = "ATR設定"
+bias_group     = "方向性判断"
+ob_group       = "逆張り（買われ過ぎ/売られ過ぎ）"
+
+bt_start     = input.time(timestamp("2026-04-14 00:00 +0900"), "開始日時", group=bt_group)
+bt_end       = input.time(timestamp("2026-04-19 23:59 +0900"), "終了日時", group=bt_group)
 
 atr_period = input.int(14,    "ATR期間",           minval=1,  group=atr_group)
 sl_mult    = input.float(1.5, "SL 倍率 (損切り)",  step=0.1,  group=atr_group)
@@ -103,17 +107,18 @@ s_tp = math.round(entry_price - (atr_val * tp_mult), 1)
 s_sl = math.round(entry_price + (atr_val * sl_mult), 1)
 
 // ==================== エントリー条件 ====================
-atr_is_ng = atr_pct >= thresh_ng
+in_bt_range = time >= bt_start and time <= bt_end
+atr_is_ng   = atr_pct >= thresh_ng
 
 long_entry  = rsi_val <= rsi_os_level and stoch_k <= stoch_os_level and macd_hist > 0 and not atr_is_ng
 short_entry = rsi_val >= rsi_ob_level and stoch_k >= stoch_ob_level and macd_hist < 0 and not atr_is_ng
 
 // ==================== ストラテジー注文 ====================
-if long_entry and strategy.position_size == 0
+if long_entry and strategy.position_size == 0 and in_bt_range
     strategy.entry("Long", strategy.long)
     strategy.exit("Long Exit", "Long", limit=l_tp, stop=l_sl)
 
-if short_entry and strategy.position_size == 0
+if short_entry and strategy.position_size == 0 and in_bt_range
     strategy.entry("Short", strategy.short)
     strategy.exit("Short Exit", "Short", limit=s_tp, stop=s_sl)
 
@@ -123,14 +128,6 @@ plot(thresh_ok, "エントリー閾値", color=color.blue, linewidth=1)
 plot(thresh_ng, "見送り閾値",     color=color.red,  linewidth=1)
 
 // ==================== テーブル（8行） ====================
-// row0: ヘッダー
-// row1: ATR判定
-// row2: 現在値
-// row3: ▲ロング TP/SL
-// row4: ▼ショート TP/SL
-// row5: 方向性判定（参考）
-// row6: 逆張りシグナル
-// row7: RSI/Stoch/MACD個別点灯状態
 info_table = table.new(position.top_right, 2, 8,
      bgcolor      = color.new(color.black, 20),
      border_width = 1,
